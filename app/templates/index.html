@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>TaskBoard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; }
+    li { padding: 6px 0; cursor: pointer; }
+    .done { text-decoration: line-through; color: #888; }
+    form { display: flex; gap: 8px; margin-bottom: 16px; }
+    input { flex: 1; padding: 6px; }
+  </style>
+</head>
+<body>
+  <h1>TaskBoard</h1>
+  <p id="weather"></p>
+  <form id="form">
+    <input id="title" placeholder="Nouvelle tâche" required>
+    <button>Ajouter</button>
+  </form>
+  <ul id="list"></ul>
+  <script>
+    const list = document.getElementById("list");
+    async function load() {
+      const tasks = await (await fetch("/api/tasks")).json();
+      list.replaceChildren(...tasks.map(t => {
+        const li = document.createElement("li");
+        li.textContent = t.title;
+        if (t.done) li.className = "done";
+        li.onclick = async () => { await fetch(`/api/tasks/${t.id}`, { method: "PATCH" }); load(); };
+        return li;
+      }));
+    }
+    document.getElementById("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("title");
+      await fetch("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: input.value }) });
+      input.value = "";
+      load();
+    };
+    load();
+  </script>
+</body>
+</html>
