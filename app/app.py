@@ -1,6 +1,8 @@
 """TaskBoard API — petite API REST de gestion de tâches + interface web."""
 from flask import Flask, jsonify, request, render_template
 
+from config import WEATHER_API_KEY, WEATHER_API_URL
+
 app = Flask(__name__)
 
 _tasks = [
@@ -17,6 +19,14 @@ def index():
 @app.get("/api/health")
 def health():
     return jsonify(status="ok")
+
+
+@app.get("/api/weather")
+def weather():
+    # Démo : l'appel réel au fournisseur n'est pas effectué, on indique seulement
+    # si la clé est configurée (sans jamais la renvoyer).
+    city = request.args.get("city", "Tunis")
+    return jsonify(city=city, provider=WEATHER_API_URL, api_key_configured=bool(WEATHER_API_KEY))
 
 
 @app.get("/api/tasks")
