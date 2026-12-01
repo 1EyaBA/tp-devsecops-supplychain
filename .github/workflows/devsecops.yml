@@ -1,0 +1,138 @@
+name: devsecops
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  KYVERNO_CHART: "3.9.2"
+  COSIGN_VERSION: "v2.4.1"
+
+jobs:
+  secret-scan:
+    name: 1. Secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Installer Gitleaks
+        run: |
+          V=8.21.2
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz" | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/
+      - name: Scan de tout l'historique Git
+        run: gitleaks git --verbose --redact .
+
+  iac-scan:
+    name: 2a. IaC (Trivy config)
+    needs: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer Trivy
+        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+      - name: Scan des manifestes K8s (bloquant HIGH/CRITICAL)
+        run: trivy config --severity HIGH,CRITICAL --exit-code 1 k8s/
+
+  sast-sca:
+    name: 2b. SAST (Semgrep) + SCA (Trivy fs)
+    needs: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SAST - Semgrep
+        run: |
+          pipx install semgrep
+          semgrep scan --config p/python --severity ERROR --error app/
+      - name: Installer Trivy
+        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+      - name: SCA - dépendances (bloquant CRITICAL)
+        run: trivy fs --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 app/
+
+  build-scan-sign:
+    name: 3. Build, scan image, SBOM, signature
+    needs: [iac-scan, sast-sca]
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nom de l'image (minuscules)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+      - name: Connexion à GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Build
+        run: docker build -t $IMAGE:${{ github.sha }} ./app
+      - name: Installer Trivy et Syft
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sudo sh -s -- -b /usr/local/bin
+      - name: Scan de l'image (bloquant CRITICAL)
+        run: trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 $IMAGE:${{ github.sha }}
+      - name: Push et digest
+        id: push
+        run: |
+          docker push $IMAGE:${{ github.sha }}
+          DIGEST=$(docker buildx imagetools inspect $IMAGE:${{ github.sha }} --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$DIGEST" >> $GITHUB_OUTPUT
+          echo "Image poussée : $IMAGE@$DIGEST"
+      - name: SBOM (Syft, CycloneDX)
+        run: syft $IMAGE@${{ steps.push.outputs.digest }} -o cyclonedx-json=sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+      - uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Signature + attestation SBOM (Cosign)
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY $IMAGE@${{ steps.push.outputs.digest }}
+          cosign attest --yes --key env://COSIGN_PRIVATE_KEY --type cyclonedx --predicate sbom.cdx.json $IMAGE@${{ steps.push.outputs.digest }}
+      - name: Vérification de la signature
+        run: cosign verify --key cosign.pub $IMAGE@${{ steps.push.outputs.digest }}
+
+  deploy:
+    name: 4. Déploiement contrôlé (Kind + Kyverno)
+    needs: build-scan-sign
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nom de l'image (minuscules)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+      - name: Cluster Kind éphémère
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: devsecops
+      - name: Installer Kyverno (version figée)
+        run: |
+          helm repo add kyverno https://kyverno.github.io/kyverno/
+          helm install kyverno kyverno/kyverno -n kyverno --create-namespace --version $KYVERNO_CHART --wait --timeout 5m
+      - name: Appliquer les politiques
+        run: |
+          kubectl apply -f policies/
+          kubectl wait --for=condition=Ready clusterpolicy --all --timeout=120s
+          kubectl get clusterpolicy
+      - name: Installer SOPS
+        run: |
+          curl -sSfLo sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          chmod +x sops && sudo mv sops /usr/local/bin/
+      - name: Déployer l'image signée
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          sops -d secrets/app-secret.enc.yaml | kubectl apply -f -
+          sed -i "s|ghcr.io/OWNER/REPO@sha256:[a-f0-9]*|$IMAGE@${{ needs.build-scan-sign.outputs.digest }}|" k8s/deployment.yaml
+          kubectl apply -f k8s/
+          kubectl -n app rollout status deploy/api --timeout=180s
+          kubectl -n app get pods -o wide
