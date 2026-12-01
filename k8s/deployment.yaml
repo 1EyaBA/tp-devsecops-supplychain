@@ -15,15 +15,42 @@ spec:
       labels:
         app: api
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: api
-          image: ghcr.io/OWNER/REPO:latest
-          imagePullPolicy: Always
+          # digest factice, remplacé par la CI par le digest de l'image signée
+          image: ghcr.io/OWNER/REPO@sha256:0000000000000000000000000000000000000000000000000000000000000000
           ports:
             - containerPort: 8080
           securityContext:
-            privileged: true
-            runAsUser: 0
+            runAsNonRoot: true
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
           env:
             - name: WEATHER_API_KEY
-              value: "***REMOVED***"
+              valueFrom:
+                secretKeyRef:
+                  name: app-secret
+                  key: WEATHER_API_KEY
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
