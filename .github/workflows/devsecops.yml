@@ -119,7 +119,9 @@ jobs:
           helm install kyverno kyverno/kyverno -n kyverno --create-namespace --version $KYVERNO_CHART --wait --timeout 5m
       - name: Appliquer les politiques
         run: |
-          kubectl apply -f policies/
+          kubectl -n kyverno rollout status deploy/kyverno-admission-controller --timeout=180s
+          for i in $(seq 1 12); do kubectl apply -f policies/ && break; echo "Webhook Kyverno pas encore prêt, nouvel essai ($i/12)"; sleep 10; done
+          kubectl get clusterpolicy pod-hardening verify-image-signature
           kubectl wait --for=condition=Ready clusterpolicy --all --timeout=120s
           kubectl get clusterpolicy
       - name: Installer SOPS
