@@ -16,3 +16,4 @@ docker build -t taskboard ./app
 docker run --rm -p 8080:8080 taskboard
 # http://localhost:8080
 ```
+- Démo du 02/12/2026 : changement sain
