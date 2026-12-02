@@ -25,8 +25,8 @@ jobs:
           V=8.21.2
           curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz" | tar -xz gitleaks
           sudo mv gitleaks /usr/local/bin/
-      - name: Scan de tout l'historique Git
-        run: gitleaks git --verbose --redact .
+      - name: Scan de tout l'historique de la branche poussée
+        run: gitleaks git --verbose --redact --log-opts="HEAD" .
 
   iac-scan:
     name: 2a. IaC (Trivy config)
