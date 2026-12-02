@@ -30,7 +30,7 @@ spec:
             - containerPort: 8080
           securityContext:
             runAsNonRoot: true
-            privileged: false
+            privileged: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
